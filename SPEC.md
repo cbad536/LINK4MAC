@@ -145,6 +145,7 @@ No LadioCast and no BlackHole. LINK4MAC converts the sample rate itself with the
   - Clients play to LINK4MACtx. LINK4MAC mixes the channels to mono and converts from the LINK4MACtx rate to 16 kHz with the macOS converter.
   - It plays the result to the LiNK500MP output, opened by UID at 16 kHz.
   - The buffer and drift rules are the same as R-4 and R-5, in the opposite direction: drift is corrected by the converter ratio only, the buffer is sized so it never fills, no transmit audio is dropped to manage the buffer, and gaps are zeros, never filled-in signal.
+  - **Transmissions are short,** unlikely to reach 1 min continuous. If transmit drift ever causes problems, add an adjustment that runs only while nothing is being transmitted. Only if it comes up.
 - **T-4:** The transmit chain only passes audio along; it never keys anything. PTT stays with the client over CAT.
   - **The LiNK500MP output stays open for as long as LINK4MAC runs,** playing zeros whenever no transmit audio is queued.
     - This matches the data2g modem: in the logged session, it opened the LiNK500MP output and input when it started and kept both open until it stopped, about 34 minutes.
@@ -302,7 +303,8 @@ The tester may also turn Mac Bluetooth off and on to see the behaviour (`radio/a
    - whether each client recovers by itself, or which ones needed a restart by the tester;
    - any `audio-stalled` events, how long each lasted, and what cleared it (A-5).
 5. **Radio off for 5 minutes:** the same as 4.
-6. **Drift:** run for at least an hour, in receive and in transmit. Report the overflow count (expected 0), the maximum depth, the ratio, and the gaps and underruns, with the run length. Repeat it over several long runs before changing the 5 s capacity.
+6. **Drift:** run for at least an hour in receive. Report the overflow count (expected 0), the maximum depth, the ratio, and the gaps and underruns, with the run length. Repeat it over several long runs before changing the 5 s capacity.
+   - **Transmit isn't drift-tested.** Transmissions are short: never an hour, and unlikely to reach 1 min continuous. Test transmit drift only if transmit problems come up (see T-3).
 7. **Without `/dev/cu.LiNK500MP`** (no saved serial port): CAT still works through C-.
 8. **Connection behaviour (C-8):** in tests 3–5, with paging on, record the reconnect timeline for every run, including which connects were the Mac's pages and which were incoming from the Link500. Also cover a Mac Bluetooth off/on. Runs with paging off can be added for comparison.
 9. **Stop and release (A-7):** quit LINK4MAC with the Link500 connected. Log the link state for a few minutes after the release, then start again and check CAT and audio.
@@ -311,7 +313,7 @@ The tester may also turn Mac Bluetooth off and on to see the behaviour (`radio/a
     - **After install:** the only differences are LINK4MAC's own devices and files.
     - **After remove:** the snapshot matches the one taken before install, and coreaudiod and bluetoothd are running normally.
     - Repeat several install/remove cycles, including an interrupted install and a second remove.
-11. **Rate set when an app opens a device (R-0, D-10):** with LINK4MAC running and no app open, set LINK4MACrx to each offered rate, and LINK4MACtx to several, then open the device as an app would at start-up. Each rate delivers audio (receive: the radio's audio; transmit: a test tone looped to LINK4MACtx-tap), and the link, CAT and the hold aren't interrupted. Record the gap at each change. Changing the rate while an app is streaming isn't tested (not supported, R-0).
+11. **Rate set when an app opens a device (R-0, D-10):** run only once an app that uses a rate other than 48 kHz is in use; until then this test isn't needed. With LINK4MAC running and no app open, set LINK4MACrx to each offered rate, and LINK4MACtx to several, then open the device as an app would at start-up. Each rate delivers audio (receive: the radio's audio; transmit: a test tone looped to LINK4MACtx-tap), and the link, CAT and the hold aren't interrupted. Record the gap at each change. Changing the rate while an app is streaming isn't tested (not supported, R-0).
 12. **Only LiNK500 devices (L-1):**
     - With other Bluetooth devices paired and connected (headphones, keyboard), run LINK4MAC through link losses and paging. The bluetoothd log shows no pages, connects or RFCOMM/SDP traffic from LINK4MAC to any device but the LiNK500, and the other devices' connections are unaffected.
     - Configure a non-LiNK500 address: LINK4MAC refuses to start.
@@ -337,5 +339,7 @@ The tester may also turn Mac Bluetooth off and on to see the behaviour (`radio/a
 10. **Driver and build** (D-): hidden loopback pairs, plain C (with a thin Objective-C layer for IOBluetooth), ad-hoc signed and built from source, MIT license.
 11. **Only LiNK500 devices:** LINK4MAC talks to no Bluetooth, audio or serial device other than a LiNK500 variant (L-1).
 12. **Audio worker** (D-10): the hidden LINK4MAC devices are opened by a worker process that LINK4MAC restarts after each rate change. Apps set the rate only at start-up (R-0). Gaps at an app's start or stop, and transmit restarting along with receive, are acceptable.
+13. **Rate tests wait for an app that needs them:** the apps in use run at 48 kHz, so other rates are tested only once an app uses them (test 11).
+14. **Transmit drift:** no hour-long transmit test; transmissions are short. A transmit adjustment, made only while not transmitting, is added only if problems come up (T-3, test 6).
 
 **Open:** none at present.

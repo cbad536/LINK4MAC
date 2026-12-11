@@ -4,7 +4,7 @@ Program and audio handler for the LiNK500MP MK2 and macOS. It ensures Bluetooth 
 
 Use a LiNK500MP MK2 (Lab599 TX-500MP) over Bluetooth only on macOS, for CAT, receive and transmit audio. The Link500 must be in mode 3 (Bluetooth CAT + audio).
 
-> **Alpha testing.** Ready for others to try and report back. You build it from source and run it from a terminal; the installer and the `link4mac` command are not written yet. The design is in [SPEC.md](SPEC.md).
+> **Alpha testing.** Ready for others to try and report back. The design is in [SPEC.md](SPEC.md).
 
 ## Workflow
 This project uses spec-driven design. People open issues for bugs, new features, and additions or changes to the spec; Claude handles the rest: updating [SPEC.md](SPEC.md), the code and the tests. Pull requests are not accepted at this time.
@@ -22,52 +22,34 @@ On one station (MacBook Air M1, macOS 14.6.1):
 
 ## Requirements
 - macOS 14 (developed on macOS 14.6.1, Apple silicon).
-- Xcode Command Line Tools (`xcode-select --install`).
-- The Link500 paired with the Mac.
-- An admin password, for installing the audio driver.
+- Xcode Command Line Tools. The installer offers to install them.
+- The Link500 paired with the Mac, in mode 3.
+- An admin password, needed once, for the audio driver.
 
-## Try it (alpha)
-1. **Build:**
-   ```bash
-   git clone https://github.com/cbad536/LINK4MAC.git
-   ```
-   ```bash
-   cd LINK4MAC && driver/build.sh && src/build.sh
-   ```
-   Optional: `tests/run-driver-test.sh` checks the driver without installing it.
-2. **Install the audio driver.** Restarting the audio service interrupts audio in all apps for a moment:
-   ```bash
-   sudo cp -R build/LINK4MAC.driver /Library/Audio/Plug-Ins/HAL/ && sudo killall coreaudiod
-   ```
-   LINK4MACrx and LINK4MACtx then show up in Audio MIDI Setup.
-3. **Name your Link500.** Find its address, then write it to the config file (replace the `XX`s):
-   ```bash
-   build/LINK4MAC.app/Contents/MacOS/LINK4MAC list
-   ```
-   ```bash
-   mkdir -p ~/Library/Application\ Support/LINK4MAC && echo "addr = XX:XX:XX:XX:XX:XX" > ~/Library/Application\ Support/LINK4MAC/config
-   ```
-4. **Run it** in its own terminal window, and leave it running:
-   ```bash
-   build/LINK4MAC.app/Contents/MacOS/LINK4MAC run
-   ```
-   On the first run, allow Bluetooth and Microphone access when macOS asks. Ctrl-C stops it and releases the Link500.
-5. **Check it** from another terminal:
-   ```bash
-   build/LINK4MAC.app/Contents/MacOS/LINK4MAC status
-   ```
-6. Start rigctld and your app as below.
+## Install
+```bash
+curl -fsSL https://raw.githubusercontent.com/cbad536/LINK4MAC/main/install.sh | bash
+```
+This downloads the source, builds it, installs it, and starts LINK4MAC. It then starts by itself at every login.
+- **From a clone:** `bash install.sh` in the LINK4MAC folder builds and installs that folder.
+- **Audio interruption:** installing the driver restarts the Mac's audio service, which interrupts audio in all apps for a moment. The installer asks before it does this, and skips it when the driver hasn't changed.
+- **Permissions:** during install, approve Bluetooth and Microphone access for LINK4MAC when macOS asks.
+- **The `link4mac` command** goes in `/usr/local/bin`, or `~/bin` if that isn't writable. Add that folder to your PATH if the installer says so.
+- **Update:** run the install command again.
 
 ## Commands
-Run as `build/LINK4MAC.app/Contents/MacOS/LINK4MAC <command>`:
 ```
-run          run LINK4MAC in the foreground (Ctrl-C to stop)
-status       link, CAT, audio and buffer state
-probe        test CAT: send FA; and print the reply (stop LINK4MAC first)
-list         paired Bluetooth devices and their addresses
-check ADDR   check that an address is a usable Link500
+link4mac install    install and start; start at every login
+link4mac start      start LINK4MAC
+link4mac stop       stop LINK4MAC and release the Link500
+link4mac restart    stop, then start
+link4mac status     link, CAT, audio and buffer state
+link4mac remove     uninstall everything (asks first)
+link4mac help       show this list (also -h, --help)
+link4mac probe      test CAT: send FA; and print the reply; it should respond with the frequency (stop LINK4MAC first)
+link4mac log        follow the log
 ```
-Planned: an installer, a `link4mac` command (install, start, stop, restart, remove, log) and a login service.
+`link4mac install` needs a built source folder, so run it through the install command above.
 
 ## Set up your apps
 Run one audio app at a time.
@@ -81,7 +63,7 @@ Run one audio app at a time.
 Only one program should drive PTT through rigctld. Restart rigctld whenever you restart LINK4MAC: the CAT port keeps its path, but it's a new port.
 
 ## Troubleshooting
-- **Check first:** run `status`.
+- **Check first:** run `link4mac status`.
 - **The link doesn't come back:** check that the radio is on and in range. If it is, turn Mac Bluetooth off and on. If the Link500 still doesn't connect, remove it in Bluetooth settings and pair it again. After 5 minutes down, `status` shows `LINK DOWN LONG` with this advice.
 - **CAT doesn't answer:** check that `status` shows CAT open, then restart rigctld.
 - **No receive audio in your app:** check that the input is LINK4MACrx, and that `status` shows audio coming in. If the app reports that its audio device stopped, restart the app.
@@ -95,14 +77,24 @@ Open an issue on this repository with:
 - your Mac model and macOS version, and the apps you were using.
 
 ## Remove
-Stop LINK4MAC (Ctrl-C), then:
+```bash
+link4mac remove
+```
+It lists everything it will delete and asks before deleting anything. It restarts the Mac's audio service, so audio stops in all apps for a moment. No reboot is needed, and the Link500 pairing is left as it is.
+
+**By hand,** if the `link4mac` command is missing:
+```bash
+launchctl bootout gui/$(id -u)/io.github.cbad536.link4mac
+```
+```bash
+rm -f ~/Library/LaunchAgents/io.github.cbad536.link4mac.plist
+```
 ```bash
 sudo rm -rf /Library/Audio/Plug-Ins/HAL/LINK4MAC.driver && sudo killall coreaudiod
 ```
 ```bash
-rm -rf "$HOME/Library/Application Support/LINK4MAC"
+rm -rf ~/Applications/LINK4MAC.app "$HOME/Library/Application Support/LINK4MAC" /usr/local/bin/link4mac ~/bin/link4mac
 ```
-Then delete your LINK4MAC folder. No reboot is needed, and the Link500 pairing is left as it is.
 
 ## License
 MIT. See [LICENSE](LICENSE).

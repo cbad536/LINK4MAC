@@ -192,7 +192,9 @@ No LadioCast and no BlackHole. LINK4MAC converts the sample rate itself with the
   - **The CLI:** `link4mac`, in `/usr/local/bin` (or `~/bin` if that isn't writable).
   - **Runs after every reboot:** a LaunchAgent (`~/Library/LaunchAgents/io.github.cbad536.link4mac.plist`, label `io.github.cbad536.link4mac`, RunAtLoad) starts LINK4MAC when the user logs in.
     - Bluetooth audio and the microphone permission need a logged-in user, so with automatic login it starts unattended after a reboot.
-    - launchd restarts it only after a crash (KeepAlive with SuccessfulExit false). `link4mac stop` unloads it, so it stays stopped until `start`, or the next login.
+    - launchd restarts it only after a crash (KeepAlive with Crashed true; a clean exit or a refusal to run, such as a missing Link500, isn't restarted). `link4mac stop` unloads it, so it stays stopped until `start`, or the next login.
+    - `link4mac install` takes the program and the driver from a built source folder (the one `install.sh` builds, or a clone). The installed `link4mac` has no source, so updating means running `install.sh` again.
+    - The driver is copied, and coreaudiod restarted, only when the built driver differs from the installed one.
 - **X-6: Download and install from GitHub:** the whole project lives in one GitHub repository and is managed there (issues, releases). This will be set up later.
   - Install with one command from the README, for example `curl -fsSL <repo>/install.sh | bash`. The script:
     - checks for the Xcode Command Line Tools (and offers `xcode-select --install`);
@@ -204,6 +206,7 @@ No LadioCast and no BlackHole. LINK4MAC converts the sample rate itself with the
   - what LINK4MAC does;
   - requirements (macOS version, a paired Link500 in mode 3);
   - install, the commands (the same text as `link4mac help`), and remove;
+    - under install: the user approves Bluetooth and Microphone access for LINK4MAC when macOS asks during install. Keep this for each permission the finished program still needs.
   - device setup for each app (section 5);
   - troubleshooting, kept short.
   - The design detail stays in this spec, also in the repository.

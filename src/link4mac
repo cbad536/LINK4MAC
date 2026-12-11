@@ -1,0 +1,268 @@
+#!/bin/sh
+# LINK4MAC CLI (SPEC.md X-1, X-5, X-8, X-9). This marker line identifies the file as LINK4MAC's: link4mac-cli
+set -u
+
+LABEL=io.github.cbad536.link4mac
+APP_ID=io.github.cbad536.link4mac
+DRV_ID=io.github.cbad536.link4mac.driver
+SUPPORT="$HOME/Library/Application Support/LINK4MAC"
+CONFIG="$SUPPORT/config"
+MANIFEST="$SUPPORT/manifest"
+LOG="$SUPPORT/link4mac.log"
+APP="$HOME/Applications/LINK4MAC.app"
+BIN="$APP/Contents/MacOS/LINK4MAC"
+DRIVER=/Library/Audio/Plug-Ins/HAL/LINK4MAC.driver
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+DOMAIN="gui/$(id -u)"
+
+say()  { printf '%s\n' "$*"; }
+die()  { printf 'link4mac: %s\n' "$*" >&2; exit 1; }
+
+# Questions go to the terminal even when stdin is a pipe (curl ... | bash).
+ask() {   # ask "question" -> 0 for y
+    [ -r /dev/tty ] || die "no terminal to ask: $1"
+    printf '%s [y/N] ' "$1" > /dev/tty
+    read -r ans < /dev/tty || ans=
+    case "$ans" in y|Y|yes|YES) return 0 ;; *) return 1 ;; esac
+}
+
+bundle_id() { plutil -extract CFBundleIdentifier raw "$1/Contents/Info.plist" 2>/dev/null; }
+is_ours_app()    { [ -d "$1" ] && [ "$(bundle_id "$1")" = "$APP_ID" ]; }
+is_ours_driver() { [ -d "$1" ] && [ "$(bundle_id "$1")" = "$DRV_ID" ]; }
+is_ours_cli()    { [ -f "$1" ] && grep -q 'link4mac-cli' "$1" 2>/dev/null; }
+is_ours_plist()  { [ -f "$1" ] && [ "$(plutil -extract Label raw "$1" 2>/dev/null)" = "$LABEL" ]; }
+
+cli_dest() {
+    if [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; then echo /usr/local/bin/link4mac; else echo "$HOME/bin/link4mac"; fi
+}
+
+# Where the built bundles are: next to this script in a source folder (src/link4mac -> ../build).
+source_root() {
+    d=$(cd "$(dirname "$0")" 2>/dev/null && pwd) || return 1
+    [ -f "$d/build.sh" ] && [ -d "$d/../build/LINK4MAC.app" ] && [ -d "$d/../build/LINK4MAC.driver" ] && (cd "$d/.." && pwd)
+}
+
+loaded() { launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; }
+
+running_pids() { pgrep -u "$(id -u)" -f 'LINK4MAC\.app/Contents/MacOS/LINK4MAC run' 2>/dev/null; }
+
+stop_all() {   # unload the service and stop any other LINK4MAC run (A-7 release happens on SIGTERM)
+    if loaded; then launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true; fi
+    pids=$(running_pids)
+    [ -n "$pids" ] && kill -TERM $pids 2>/dev/null
+    i=0; while [ -n "$(running_pids)" ] && [ $i -lt 20 ]; do sleep 0.5; i=$((i + 1)); done
+    [ -z "$(running_pids)" ] || die "LINK4MAC didn't stop: $(running_pids | tr '\n' ' ')"
+}
+
+wait_up() {    # wait for the status to show CAT open, up to 30 s
+    i=0
+    while [ $i -lt 30 ]; do
+        "$BIN" status 2>/dev/null | grep -q '^cat        open' && break
+        sleep 1; i=$((i + 1))
+    done
+    "$BIN" status
+}
+
+write_plist() {
+    mkdir -p "$(dirname "$PLIST")"
+    cat > "$PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>$LABEL</string>
+    <key>ProgramArguments</key>
+    <array><string>$BIN</string><string>run</string></array>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><dict><key>Crashed</key><true/></dict>
+    <key>ThrottleInterval</key><integer>10</integer>
+    <key>LimitLoadToSessionType</key><string>Aqua</string>
+    <key>ProcessType</key><string>Interactive</string>
+    <key>StandardOutPath</key><string>/dev/null</string>
+    <key>StandardErrorPath</key><string>/dev/null</string>
+</dict>
+</plist>
+EOF
+    plutil -lint -s "$PLIST"
+}
+
+# ---------- install ----------
+
+pick_device() {   # prints the chosen address
+    if [ -f "$CONFIG" ]; then
+        cur=$(sed -n 's/^[[:space:]]*addr[[:space:]]*=[[:space:]]*\([0-9A-Fa-f:-]*\).*/\1/p' "$CONFIG" | head -1)
+        if [ -n "$cur" ] && "$1" check "$cur" >/dev/null 2>&1; then echo "$cur"; return 0; fi
+    fi
+    ok=""
+    for a in $("$1" list 2>/dev/null | awk '{print $1}'); do
+        "$1" check "$a" >/dev/null 2>&1 && ok="$ok $a"
+    done
+    set -- $ok
+    case $# in
+        0) die "no paired Link500 found. Pair it in Bluetooth settings (mode 3), then run install again." ;;
+        1) echo "$1" ;;
+        *) say "Paired Link500 devices:" > /dev/tty
+           n=1; for a in "$@"; do say "  $n) $a" > /dev/tty; n=$((n + 1)); done
+           printf 'Use which one? [1-%d] ' $# > /dev/tty; read -r k < /dev/tty
+           case "$k" in ''|*[!0-9]*) die "no device chosen" ;; esac
+           [ "$k" -ge 1 ] && [ "$k" -le $# ] || die "no device chosen"
+           eval echo "\${$k}" ;;
+    esac
+}
+
+set_addr() {
+    mkdir -p "$SUPPORT"
+    if [ -f "$CONFIG" ] && grep -q '^[[:space:]]*addr[[:space:]]*=' "$CONFIG"; then
+        sed -i '' "s/^[[:space:]]*addr[[:space:]]*=.*/addr = $1/" "$CONFIG"
+    else
+        echo "addr = $1" >> "$CONFIG"
+    fi
+}
+
+ADDED=""
+added() { ADDED="$ADDED
+$1"; }
+
+rollback() {
+    [ -n "$ADDED" ] || return 0
+    say "install failed; removing what it added"
+    printf '%s\n' "$ADDED" | while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        case "$p" in
+            "$DRIVER") sudo rm -rf "$DRIVER" && sudo killall coreaudiod ;;
+            "$PLIST") launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null; rm -f "$PLIST" ;;
+            *) rm -rf "$p" ;;
+        esac
+    done
+}
+
+cmd_install() {
+    root=$(source_root) || die "install needs a built LINK4MAC source folder. Run install.sh again, or run src/link4mac install in a source folder after building."
+    NEWAPP="$root/build/LINK4MAC.app"; NEWDRV="$root/build/LINK4MAC.driver"
+    is_ours_app "$NEWAPP" && is_ours_driver "$NEWDRV" || die "the build in $root/build is incomplete"
+
+    # Never overwrite files that aren't LINK4MAC's (X-8).
+    CLI=$(cli_dest)
+    [ ! -e "$APP" ] || is_ours_app "$APP" || die "$APP exists and isn't LINK4MAC's; not touching it"
+    [ ! -e "$DRIVER" ] || is_ours_driver "$DRIVER" || die "$DRIVER exists and isn't LINK4MAC's; not touching it"
+    [ ! -e "$CLI" ] || is_ours_cli "$CLI" || die "$CLI exists and isn't LINK4MAC's; not touching it"
+    [ ! -e "$PLIST" ] || is_ours_plist "$PLIST" || die "$PLIST exists and isn't LINK4MAC's; not touching it"
+
+    addr=$(pick_device "$NEWAPP/Contents/MacOS/LINK4MAC") || exit 1
+    say "Link500: $addr"
+
+    need_driver=1
+    [ -d "$DRIVER" ] && diff -rq "$NEWDRV" "$DRIVER" >/dev/null 2>&1 && need_driver=0
+    if [ $need_driver = 1 ]; then
+        say "Installing the audio driver restarts the Mac's audio service: audio stops in every app for a moment."
+        say "Close audio apps (JS8Call, Ragtime, data2g, ...) first. It needs your admin password."
+        ask "Install the driver and restart the audio service now?" || die "stopped; nothing changed"
+    fi
+
+    trap 'rollback' EXIT
+    stop_all
+
+    mkdir -p "$SUPPORT"; [ -d "$SUPPORT" ] && [ ! -f "$MANIFEST" ] && added "$SUPPORT"
+    set_addr "$addr"
+
+    [ -e "$APP" ] || added "$APP"
+    mkdir -p "$HOME/Applications"
+    rm -rf "$APP" && cp -R "$NEWAPP" "$APP" || die "couldn't copy the app"
+
+    mkdir -p "$(dirname "$CLI")"
+    [ -e "$CLI" ] || added "$CLI"
+    cp "$root/src/link4mac" "$CLI" && chmod 755 "$CLI" || die "couldn't install $CLI"
+
+    if [ $need_driver = 1 ]; then
+        [ -e "$DRIVER" ] || added "$DRIVER"
+        sudo /bin/sh -c 'rm -rf "$2" && cp -R "$1" "$2" && chown -R root:wheel "$2" && killall coreaudiod' sh "$NEWDRV" "$DRIVER" \
+            || die "couldn't install the driver"
+        sleep 3
+    else
+        say "audio driver already up to date; the audio service isn't restarted"
+    fi
+
+    [ -e "$PLIST" ] || added "$PLIST"
+    write_plist || die "couldn't write $PLIST"
+
+    printf '%s\n' "$APP" "$DRIVER" "$CLI" "$PLIST" "$SUPPORT" > "$MANIFEST"
+    trap - EXIT
+
+    launchctl bootstrap "$DOMAIN" "$PLIST" || die "couldn't start the login service"
+    say "installed; LINK4MAC starts at every login"
+    case ":$PATH:" in *":$(dirname "$CLI"):"*) ;; *) say "note: add $(dirname "$CLI") to your PATH to run link4mac" ;; esac
+    say "On the first start, allow Bluetooth and Microphone access for LINK4MAC when macOS asks."
+    wait_up
+    say "Start (or restart) rigctld on the CAT port: $SUPPORT/cat"
+}
+
+# ---------- remove ----------
+
+cmd_remove() {
+    list=""
+    if [ -f "$MANIFEST" ]; then list=$(cat "$MANIFEST"); else list=$(printf '%s\n' "$APP" "$DRIVER" "$(cli_dest)" "$PLIST" "$SUPPORT"); fi
+    say "This removes LINK4MAC:"
+    printf '%s\n' "$list" | while IFS= read -r p; do [ -e "$p" ] && say "  $p"; done
+    [ -d "$DRIVER" ] && say "Removing the driver restarts the Mac's audio service: audio stops in every app for a moment. It needs your admin password."
+    say "The Link500 pairing is left as it is."
+    ask "Remove LINK4MAC?" || die "stopped; nothing changed"
+
+    stop_all
+    [ -f "$PLIST" ] && is_ours_plist "$PLIST" && rm -f "$PLIST"
+    failed=""
+    if is_ours_driver "$DRIVER"; then
+        sudo /bin/sh -c 'rm -rf "$1" && killall coreaudiod' sh "$DRIVER" || failed="$failed $DRIVER"
+    fi
+    is_ours_app "$APP" && rm -rf "$APP"
+    for c in /usr/local/bin/link4mac "$HOME/bin/link4mac"; do is_ours_cli "$c" && rm -f "$c"; done
+    rm -rf "$SUPPORT"
+    for p in "$APP" "$DRIVER" "$PLIST" "$SUPPORT" /usr/local/bin/link4mac "$HOME/bin/link4mac"; do
+        if [ -e "$p" ]; then
+            case "$p" in */link4mac) is_ours_cli "$p" || continue ;; esac
+            failed="$failed $p"
+        fi
+    done
+    if [ -n "$failed" ]; then say "couldn't remove:$failed"; exit 1; fi
+    say "LINK4MAC removed"
+}
+
+# ---------- the rest ----------
+
+need_app() { [ -x "$BIN" ] || die "LINK4MAC isn't installed (no $APP)"; }
+
+cmd_start() {
+    need_app; [ -f "$PLIST" ] || die "no login service; run link4mac install"
+    if [ -n "$(running_pids)" ]; then say "LINK4MAC is already running"; "$BIN" status; return 0; fi
+    loaded && launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null
+    launchctl bootstrap "$DOMAIN" "$PLIST" || die "couldn't start"
+    wait_up
+}
+
+cmd_stop() { stop_all; say "LINK4MAC stopped; the Link500 is released. It starts again with link4mac start, or at the next login."; }
+
+help() {
+    cat <<'EOF'
+link4mac install    install and start; start at every login
+link4mac start      start LINK4MAC
+link4mac stop       stop LINK4MAC and release the Link500
+link4mac restart    stop, then start
+link4mac status     link, CAT, audio and buffer state
+link4mac remove     uninstall everything (asks first)
+link4mac help       show this list (also -h, --help)
+link4mac probe      test CAT: send FA; and print the reply; it should respond with the frequency (stop LINK4MAC first)
+link4mac log        follow the log
+EOF
+}
+
+case "${1:-help}" in
+    install) cmd_install ;;
+    remove)  cmd_remove ;;
+    start)   cmd_start ;;
+    stop)    cmd_stop ;;
+    restart) stop_all; cmd_start ;;
+    status)  need_app; exec "$BIN" status ;;
+    probe)   need_app; exec "$BIN" probe ;;
+    log)     [ -f "$LOG" ] || die "no log yet ($LOG)"; exec tail -n 40 -F "$LOG" ;;
+    help|-h|--help) help ;;
+    *) help >&2; exit 2 ;;
+esac

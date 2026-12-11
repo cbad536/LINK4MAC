@@ -20,6 +20,9 @@ On one station (MacBook Air M1, macOS 14.6.1):
 - JS8Call and Ragtime (data2g modem) receive and transmit through LINK4MACrx and LINK4MACtx.
 - Recovery without re-pairing after radio power cycles (about 1 min, and close to 2 h off) and a Mac Bluetooth off/on. After the power cycles, rigctld and the apps carried on without a restart.
 
+On the same Mac after an upgrade to macOS 27.2.1:
+- JS8Call completed contacts, and Ragtime (data2g modem) sent and received, through LINK4MACrx and LINK4MACtx. CAT worked through rigctld.
+
 ## Requirements
 - macOS 14 (developed on macOS 14.6.1, Apple silicon).
 - Xcode Command Line Tools. The installer offers to install them.

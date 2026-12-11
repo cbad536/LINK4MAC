@@ -2,7 +2,7 @@
 
 *LiNK500MP MK2 on macOS over Bluetooth only: CAT, the hands-free audio hold, and receive-rate conversion in one Mac-side program. The Link500 is in mode 3 (Bluetooth CAT + audio). The Link500 firmware can't be changed, so everything here runs on the Mac.*
 
-Requirement IDs (C-, A-, R-, T-, S-, X-) are for reference in discussion and tests. Items marked **open** are undecided.
+Requirement IDs (C-, A-, R-, T-, S-, X-, D-) are for reference in discussion and tests. Items marked **open** are undecided.
 
 ## 1. Purpose
 Give any number of macOS radio programs (rigctld and the programs on it, the data2g modem, JS8Call, Ragtime and others) a stable way to use the Link500 over Bluetooth:
@@ -105,7 +105,7 @@ No LadioCast and no BlackHole. LINK4MAC converts the sample rate itself with the
   - Rates offered: 8, 16, 22.05, 24, 32, 44.1 and 48 kHz. The default is 48 kHz.
   - macOS offers no way for an ordinary program to create an input device that other programs can open. So this part is an AudioServerPlugIn driver (in `/Library/Audio/Plug-Ins/HAL`), loaded by coreaudiod.
   - Installing it needs admin rights, done by the user, plus a coreaudiod restart.
-  - The LINK4MAC program feeds the driver through shared memory. The driver only plays out what it's given.
+  - The LINK4MAC program feeds LINK4MACrx through a hidden loopback device in the same driver (D-1). The driver only passes on what it's given.
 - **R-3:** Put the mono signal on both channels of "LINK4MACrx", so clients set to Mono, Left or Right all get it.
 - **R-4: Buffer and clock drift.** Put a ring buffer between the converter and the driver. The Bluetooth input and the driver's own clock drift apart.
   - **Working depth:** target 150 ms, normal range 50–300 ms.
@@ -184,10 +184,11 @@ No LadioCast and no BlackHole. LINK4MAC converts the sample rate itself with the
     - launchd restarts it only after a crash (KeepAlive with SuccessfulExit false). `link4mac stop` unloads it, so it stays stopped until `start`, or the next login.
 - **X-6: Download and install from GitHub:** the whole project lives in one GitHub repository and is managed there (issues, releases). This will be set up later.
   - Install with one command from the README, for example `curl -fsSL <repo>/install.sh | bash`. The script:
-    - downloads the latest release;
-    - copies the `link4mac` CLI into place;
+    - checks for the Xcode Command Line Tools (and offers `xcode-select --install`);
+    - downloads the source (`git clone`, or the tarball of the main branch);
+    - builds it (D-8);
     - runs `link4mac install`.
-  - **Open:** whether releases ship prebuilt and signed, or build from source with the Xcode Command Line Tools on the user's Mac.
+  - There are no prebuilt releases; it's always built from source on the user's Mac (D-8).
 - **X-7: Documentation:** everything a user needs is in `README.md` in the repository, kept concise:
   - what LINK4MAC does;
   - requirements (macOS version, a paired Link500 in mode 3);
@@ -224,6 +225,35 @@ No LadioCast and no BlackHole. LINK4MAC converts the sample rate itself with the
   - **It removes LINK4MAC's own files only,** and lists anything it couldn't remove.
   - The Link500 pairing is left as it is.
   - The README gives the same removal steps by hand, for use if the CLI is missing.
+
+### 4.7 Driver and build design (D-)
+- **D-1: Hidden loopback pairs.** One AudioServerPlugIn driver, `LINK4MAC.driver`, provides four devices:
+
+| Device | Seen by apps | Direction | Paired with |
+|---|---|---|---|
+| LINK4MACrx | yes | input | LINK4MACrx-feed |
+| LINK4MACrx-feed | no (hidden) | output | LINK4MACrx |
+| LINK4MACtx | yes | output | LINK4MACtx-tap |
+| LINK4MACtx-tap | no (hidden) | input | LINK4MACtx |
+
+  - **Receive:** LINK4MAC plays into LINK4MACrx-feed, and the driver loops it to LINK4MACrx.
+  - **Transmit:** apps play into LINK4MACtx; the driver loops it to LINK4MACtx-tap, which LINK4MAC reads.
+  - The hidden devices are marked hidden (`kAudioDevicePropertyIsHidden`), and LINK4MAC opens them by UID.
+  - The loop happens inside the driver's own process, so there is no messaging between the driver and the program, and no root helper.
+  - Some apps may still list hidden devices. Log any app found doing so, and keep this design.
+- **D-2: Clock.** Each pair shares one clock, kept by the driver at the pair's nominal rate (host-time based, as in Apple's NullAudio sample). There's no drift inside a pair. The only drift is between the Bluetooth clock and the driver's clock, and LINK4MAC handles it (R-4).
+- **D-3: Converter.** Apple's Varispeed audio unit (`kAudioUnitSubType_Varispeed`) at its highest quality. Its playback rate is adjusted in small steps for drift correction (R-4). Plain AudioConverter is the fallback; its ratio is fixed once it's set up.
+- **D-4: Following the app's rate.** Both devices in a pair share one nominal rate. LINK4MAC listens for `kAudioDevicePropertyNominalSampleRate` changes on LINK4MACrx and LINK4MACtx and changes its converter to match (R-0).
+- **D-5: App count.** The driver counts the apps that have each visible device open (from its add-client and remove-client calls) and publishes the count as a custom device property. LINK4MAC reads it for R-7.
+- **D-6: Fail safe.** The driver never blocks in its real-time I/O. If a pair has no data, it delivers zeros (R-5, X-8).
+- **D-7: Language.** The driver is plain C, starting from Apple's NullAudio sample.
+  - The LINK4MAC program is plain C as well, except for a thin Objective-C layer. This layer is needed because IOBluetooth (RFCOMM, connect notifications, paging) has only an Objective-C interface. The existing bridge code (`link500-rfcomm-bridge.m`) can be reused there.
+  - CoreAudio, AudioToolbox (Varispeed, AUHAL) and the IOPM assertion are used from C.
+- **D-8: Build and signing.**
+  - Built from source on the user's Mac with the Xcode Command Line Tools, through `make` or a script called by `link4mac install`.
+  - The driver and the app bundle are ad-hoc signed (`codesign -s -`). No Apple Developer account is needed.
+  - No prebuilt releases.
+- **D-9: License.** MIT (`LICENSE` in the repository). BlackHole (GPL-3) may be read as a reference; no code is copied from it.
 
 ## 5. How clients connect
 | Client | CAT | RX audio | TX audio |
@@ -262,7 +292,7 @@ The tester may also turn Mac Bluetooth off and on to see the behaviour (`radio/a
 - `radio/rfcomm-bridge/link500-rfcomm-bridge.m`: the CAT bridge (C-1 to C-10).
 - `radio/link500-hfp.js`: the current hold. It opens the default input with AVAudioRecorder; A-1 replaces that with opening by UID.
 - `radio/auhal-probe/auhal-probe.m`: AUHAL input by UID with a chosen client format. It's the starting point for A-1, and it shows that 48 kHz input on the LiNK500MP fails.
-- Apple's AudioServerPlugIn sample code (the "NullAudio" driver): a starting point for the LINK4MACrx/LINK4MACtx driver (R-2, T-3).
+- Apple's AudioServerPlugIn sample code (the "NullAudio" driver): a starting point for the LINK4MACrx/LINK4MACtx driver (D-1, D-7).
 - `radio/restart-500mp-keephold.sh`: a client restart the user can run after a reconnect. LINK4MAC doesn't call it (S-4).
 
 ## 8. Decisions and open questions
@@ -276,7 +306,6 @@ The tester may also turn Mac Bluetooth off and on to see the behaviour (`radio/a
 7. **The buffer starts at 5 s;** monitor overflows (R-4).
 8. **Install doesn't disturb other systems, and removal is easy and clean** (X-8, X-9).
 9. **GitHub and the README:** the whole project is in one GitHub repository; the README holds all the user instructions, kept concise. The CLI covers install (including running at login), start, stop, restart, status, remove (with confirmation) and help (X-1, X-6, X-7).
+10. **Driver and build** (D-): hidden loopback pairs, plain C (with a thin Objective-C layer for IOBluetooth), ad-hoc signed and built from source, MIT license.
 
-**Open:**
-1. The design of the LINK4MACrx/LINK4MACtx driver: shared memory with the program, how its clock is set, and installation (R-2, R-4, T-3).
-2. Releases: prebuilt and signed, or built from source on the user's Mac (X-6).
+**Open:** none at present.

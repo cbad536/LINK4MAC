@@ -1,6 +1,6 @@
 # LINK4MAC
 
-Driver to avoid need for Bluetooth Forget/Re-pair after lost connection when using the LINK500 and Mac OS.
+Program and audio driver for the LINK500 on macOS: it reconnects over Bluetooth after a lost connection, without the need to Forget and re-pair.
 
 Use a LiNK500MP MK2 (Lab599 TX-500MP) over Bluetooth only on macOS, for CAT, receive and transmit audio. The Link500 must be in mode 3 (Bluetooth CAT + audio).
 

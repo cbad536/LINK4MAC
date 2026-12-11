@@ -171,15 +171,16 @@ No LadioCast and no BlackHole. LINK4MAC converts the sample rate itself with the
   - Diagnostics, also listed in `help`: `probe` (open RFCOMM, send `FA;`, print the reply) and `log` (follow the log).
 - **X-2: Configuration** (`~/Library/Application Support/LINK4MAC/config`):
   - device BD_ADDR, the RFCOMM channel override, the pty link path;
+    - `link4mac install` finds the paired Bluetooth device named "LiNK500MP" and stores its address. If there isn't exactly one, it lists the paired devices and asks.
   - the paging setting;
   - log levels, and the stall and `needs-user` timeouts.
-- **X-3: Logs:** one file with a timestamp and a part tag per line (`cat`, `audio`, `rx48k`, `link`). Rotated by size.
+- **X-3: Logs:** one file, `~/Library/Application Support/LINK4MAC/link4mac.log`, with a timestamp and a part tag per line (`cat`, `audio`, `rx48k`, `link`). Rotated by size.
 - **X-4: Status for other programs:** a small Unix socket or a JSON status file that clients can poll or subscribe to.
 - **X-5: Packaging and start-up:**
-  - **The program:** a signed app bundle, needed for the Bluetooth and microphone permissions. It runs as the user.
+  - **The program:** `~/Applications/LINK4MAC.app`, an ad-hoc signed app bundle, needed for the Bluetooth and microphone permissions. It runs as the user.
   - **The driver:** `LINK4MAC.driver` in `/Library/Audio/Plug-Ins/HAL`. Installing it needs admin rights and a coreaudiod restart.
   - **The CLI:** `link4mac`, in `/usr/local/bin` (or `~/bin` if that isn't writable).
-  - **Runs after every reboot:** a LaunchAgent (`~/Library/LaunchAgents/…LINK4MAC.plist`, RunAtLoad) starts LINK4MAC when the user logs in.
+  - **Runs after every reboot:** a LaunchAgent (`~/Library/LaunchAgents/io.github.cbad536.link4mac.plist`, label `io.github.cbad536.link4mac`, RunAtLoad) starts LINK4MAC when the user logs in.
     - Bluetooth audio and the microphone permission need a logged-in user, so with automatic login it starts unattended after a reboot.
     - launchd restarts it only after a crash (KeepAlive with SuccessfulExit false). `link4mac stop` unloads it, so it stays stopped until `start`, or the next login.
 - **X-6: Download and install from GitHub:** the whole project lives in one GitHub repository and is managed there (issues, releases). This will be set up later.

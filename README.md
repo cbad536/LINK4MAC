@@ -68,7 +68,8 @@ Only one program should drive PTT through rigctld. Restart rigctld whenever you 
 
 ## Troubleshooting
 - **Check first:** run `link4mac status`.
-- **The link doesn't come back:** check that the radio is on and in range. If it is, turn Mac Bluetooth off and on. If the Link500 still doesn't connect, remove it in Bluetooth settings and pair it again. After 5 minutes down, `status` shows `LINK DOWN LONG` with this advice.
+- **The link doesn't come back:** check that the radio is on and in range. If it is, that's a bug: open an issue with everything listed under [Report](#report). After 5 minutes down, `status` shows `LINK DOWN LONG`.
+  - To get going meanwhile, turn Mac Bluetooth off and on. If the Link500 still doesn't connect, remove it in Bluetooth settings and pair it again. Say in the issue which one worked: needing to re-pair is a bug too.
 - **CAT doesn't answer:** check that `status` shows CAT open, then restart rigctld.
 - **No receive audio in your app:** check that the input is LINK4MACrx, and that `status` shows audio coming in. If the app reports that its audio device stopped, restart the app.
 - **Log:** `~/Library/Application Support/LINK4MAC/link4mac.log`.

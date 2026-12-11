@@ -163,7 +163,7 @@ No LadioCast and no BlackHole. LINK4MAC converts the sample rate itself with the
   - `recovered`: link up, CAT open and audio OK, after a `link-down`.
 - **S-4: LINK4MAC never restarts or controls apps.** It publishes events (S-3) in its log and through the status interface (X-4), and that's all.
   - Restarting rigctld or the audio apps after a reconnect stays with the user, or with a separate script the user runs.
-- **S-5:** No automatic action against Bluetooth (C-7, C-8, A-5). If the link stays down past N minutes (default 5), raise `link-down-long`, once per outage, and keep paging. The only trigger is time: LINK4MAC can't tell a radio that's off or out of range from a stuck Mac Bluetooth. The suggestion: check that the radio is on and in range; if it is, Mac Bluetooth off and on; if the Link500 still doesn't connect, Forget and re-pair. `status` shows it until the link is back.
+- **S-5:** No automatic action against Bluetooth (C-7, C-8, A-5). If the link stays down past N minutes (default 5), raise `link-down-long`, once per outage, and keep paging. The only trigger is time: LINK4MAC can't tell a radio that's off or out of range from a stuck Mac Bluetooth. The suggestion: check that the radio is on and in range; if it is, the link not coming back is a bug, to report as an issue with the information the README asks for. Meanwhile, Mac Bluetooth off and on; if the Link500 still doesn't connect, Forget and re-pair, and say in the issue which one worked. Needing to re-pair is a bug too. `status` shows it until the link is back.
 - **S-6:** Prevent idle sleep while the link is up (an IOPMAssertion, the same as `caffeinate -i`).
 
 ### 4.6 Interface (X-)

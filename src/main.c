@@ -79,7 +79,7 @@ static bool LoadConfig(void) {
 // ---------- supervisor (S-1, S-3, S-5) and status file (X-4) ----------
 
 static double g_downSince = 0;      // set at link-down, cleared at recovered
-#define L4_LONG_DOWN_HINT "check that the radio is on and in range; if it is, turn Mac Bluetooth off and on; if the Link500 still doesn't connect, Forget and re-pair"
+#define L4_LONG_DOWN_HINT "check that the radio is on and in range; if it is, this is a bug: open an issue (README, Report). Meanwhile turn Mac Bluetooth off and on; if the Link500 still doesn't connect, Forget and re-pair, and say in the issue which one worked (needing to re-pair is a bug too)"
 static bool g_longDown = false, g_wasLink = false, g_wasCat = false, g_wasAudio = false;
 static double g_started;
 static int g_lockFd = -1;

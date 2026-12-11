@@ -96,6 +96,7 @@ These are the observations each part is built on. The run counts are in LINK500-
 - **A-7: Release on exit.** When LINK4MAC quits, stops (`link4mac stop`, `restart`, `remove`) or the Mac shuts down, it releases everything:
   - the hold (closes the LiNK500MP input);
   - the transmit output;
+  - the audio worker (D-10), which closes the hidden LINK4MAC devices;
   - the bridge (closes its RFCOMM channel and removes the pty symlink).
   - Releasing HFP has been followed by dead CAT through `/dev/cu` and, once, by the link dropping. So log the link state for a while after the release, and again at the next start.
 
@@ -105,14 +106,16 @@ No LadioCast and no BlackHole. LINK4MAC converts the sample rate itself with the
   - **How LINK4MAC learns the rate:** a CoreAudio device runs at one rate at a time, its nominal sample rate. Either the client sets it, or the user sets it in Audio MIDI Setup. The driver sees every change, LINK4MAC follows it, and the change is logged.
   - **The default is 48 kHz,** which is what JS8Call needs.
   - A client that only sets the rate on its own audio unit, without changing the device's rate, isn't visible to the driver. For those clients, the device has to already be at the right rate.
-- **R-1: The converter.** Convert the 16 kHz mono samples from A-1 to the current LINK4MACrx rate with the macOS converter (`AVAudioConverter`, or `AudioConverterFillComplexBuffer`), in-process. At 16 kHz there is no conversion, and the samples pass straight through.
+  - **Apps set the rate only at start-up,** when they open the device. Changing the rate while an app is streaming isn't supported.
+  - **A rate change costs a gap.** LINK4MAC restarts its audio worker (D-10) at the new rate; the gap is zeros and is logged (R-5). Gaps while an app starts or stops are acceptable, even if they last longer than 1 s.
+- **R-1: The converter.** Convert the 16 kHz mono samples from A-1 to the current LINK4MACrx rate with the macOS converter (D-3), in the main LINK4MAC process. At 16 kHz it only corrects drift.
   - Use the converter's best sample-rate quality setting.
   - Log the converter's input and output formats once at start-up.
 - **R-2: The virtual input device.** LINK4MAC installs its own CoreAudio input device, "LINK4MACrx": 2 channels, with the UID `LINK4MACrx`. Clients like JS8Call select it as their input.
   - Rates offered: 8, 16, 22.05, 24, 32, 44.1 and 48 kHz. The default is 48 kHz.
   - macOS offers no way for an ordinary program to create an input device that other programs can open. So this part is an AudioServerPlugIn driver (in `/Library/Audio/Plug-Ins/HAL`), loaded by coreaudiod.
   - Installing it needs admin rights, done by the user, plus a coreaudiod restart.
-  - The LINK4MAC program feeds LINK4MACrx through a hidden loopback device in the same driver (D-1). The driver only passes on what it's given.
+  - The LINK4MAC program feeds LINK4MACrx through its audio worker (D-10) and a hidden loopback device in the same driver (D-1). The driver only passes on what it's given.
 - **R-3:** Put the mono signal on both channels of "LINK4MACrx", so clients set to Mono, Left or Right all get it.
 - **R-4: Buffer and clock drift.** Put a ring buffer between the converter and the driver. The Bluetooth input and the driver's own clock drift apart.
   - **Working depth:** target 150 ms, normal range 50–300 ms.
@@ -133,7 +136,7 @@ No LadioCast and no BlackHole. LINK4MAC converts the sample rate itself with the
 - **R-6:** Clients that can open 16 kHz themselves, such as the data2g modem with `--sample-rate 16000`, may still read the LiNK500MP input directly; the hold (A-) is unaffected.
 - **R-7: One app at a time.** LINK4MAC is designed for one audio app at a time on LINK4MACrx and LINK4MACtx. There's no support for several apps sharing the devices, and no per-app devices.
   - If a second app opens either device while another has it open, log the event and raise a `second-client` event. The second app isn't blocked.
-  - If the rate changes while an app has the device open, log it and raise a `rate-changed` event.
+  - If the rate changes while an app has the device open, log it and raise a `rate-changed` event. The app isn't supposed to do this (R-0); one that does may get zeros until it reopens the device (D-10).
 
 ### 4.4 Transmit audio (T-)
 - **T-1:** Clients may play directly to the LiNK500MP output, chosen by UID (`…:output`) where the program allows it. macOS converts from their rate (48 kHz in JS8Call). The data2g modem plays at 16 kHz, which was heard on air.
@@ -251,7 +254,7 @@ No LadioCast and no BlackHole. LINK4MAC converts the sample rate itself with the
   - Some apps may still list hidden devices. Log any app found doing so, and keep this design.
 - **D-2: Clock.** Each pair shares one clock, kept by the driver at the pair's nominal rate (host-time based, as in Apple's NullAudio sample). There's no drift inside a pair. The only drift is between the Bluetooth clock and the driver's clock, and LINK4MAC handles it (R-4).
 - **D-3: Converter.** Apple's Varispeed audio unit (`kAudioUnitSubType_Varispeed`) at its highest quality. Its playback rate is adjusted in small steps for drift correction (R-4). Plain AudioConverter is the fallback; its ratio is fixed once it's set up.
-- **D-4: Following the app's rate.** Both devices in a pair share one nominal rate. LINK4MAC listens for `kAudioDevicePropertyNominalSampleRate` changes on LINK4MACrx and LINK4MACtx and changes its converter to match (R-0).
+- **D-4: Following the app's rate.** Both devices in a pair share one nominal rate. When it changes on either pair, the audio worker exits; LINK4MAC sets up its converters for the new rate and starts a new worker (D-10, R-0).
 - **D-5: App count.** The driver counts the apps that have each visible device open (from its add-client and remove-client calls) and publishes the count as a custom device property. LINK4MAC reads it for R-7.
 - **D-6: Fail safe.** The driver never blocks in its real-time I/O. If a pair has no data, it delivers zeros (R-5, X-8).
 - **D-7: Language.** The driver is plain C, starting from Apple's NullAudio sample.
@@ -262,6 +265,16 @@ No LadioCast and no BlackHole. LINK4MAC converts the sample rate itself with the
   - The driver and the app bundle are ad-hoc signed (`codesign -s -`). No Apple Developer account is needed.
   - No prebuilt releases.
 - **D-9: License.** MIT (`LICENSE` in the repository). BlackHole (GPL-3) may be read as a reference; no code is copied from it.
+- **D-10: Audio worker process.** The hidden LINK4MAC devices are opened only by a separate worker process, `LINK4MAC worker` (the same program), which LINK4MAC starts and restarts.
+  - **Why:** in testing, a process that had a LINK4MAC device open when that pair's rate changed kept running at the old rate, and the loop delivered zeros. This held even when the process closed and reopened the device, with or without a 2 s wait. A new process worked at once. BlackHole didn't show this in the same test, so it's a fault in this driver that hasn't been found; the worker avoids it. (One run of each case.)
+  - **The split:**
+    - The main LINK4MAC process keeps everything that must stay up: the CAT bridge, the LiNK500MP input (the hold), the LiNK500MP output, and both converters with their drift control.
+    - The worker plays the converted receive audio to LINK4MACrx-feed, and reads LINK4MACtx-tap. It does no conversion.
+    - They share two ring buffers in a shared-memory file in the support folder (`audio.shm`): receive at the LINK4MACrx rate, transmit at the LINK4MACtx rate. These are the R-4 buffers, with the same capacity, target and rules.
+  - **Restarts:** the worker exits when either pair's rate changes, when the LINK4MAC devices go away, or when LINK4MAC goes away. LINK4MAC then resets the converters and buffers and starts a new worker. It also restarts a worker that has stopped responding for 5 s.
+    - One worker serves both pairs, so a change on either pair briefly interrupts both. That's acceptable.
+    - A restart never touches Bluetooth, CAT or the hold.
+  - **Cost:** a gap of zeros on each restart, logged as usual (R-5). Seen at up to about 1 s, because LINK4MAC checks the worker once a second; longer gaps at an app's start or stop are acceptable (R-0).
 
 ## 5. How clients connect
 | Client | CAT | RX audio | TX audio |
@@ -295,7 +308,8 @@ The tester may also turn Mac Bluetooth off and on to see the behaviour (`radio/a
     - **After install:** the only differences are LINK4MAC's own devices and files.
     - **After remove:** the snapshot matches the one taken before install, and coreaudiod and bluetoothd are running normally.
     - Repeat several install/remove cycles, including an interrupted install and a second remove.
-11. **Only LiNK500 devices (L-1):**
+11. **Rate set when an app opens a device (R-0, D-10):** with LINK4MAC running and no app open, set LINK4MACrx to each offered rate, and LINK4MACtx to several, then open the device as an app would at start-up. Each rate delivers audio (receive: the radio's audio; transmit: a test tone looped to LINK4MACtx-tap), and the link, CAT and the hold aren't interrupted. Record the gap at each change. Changing the rate while an app is streaming isn't tested (not supported, R-0).
+12. **Only LiNK500 devices (L-1):**
     - With other Bluetooth devices paired and connected (headphones, keyboard), run LINK4MAC through link losses and paging. The bluetoothd log shows no pages, connects or RFCOMM/SDP traffic from LINK4MAC to any device but the LiNK500, and the other devices' connections are unaffected.
     - Configure a non-LiNK500 address: LINK4MAC refuses to start.
 
@@ -319,5 +333,6 @@ The tester may also turn Mac Bluetooth off and on to see the behaviour (`radio/a
 9. **GitHub and the README:** the whole project is in one GitHub repository; the README holds all the user instructions, kept concise. The CLI covers install (including running at login), start, stop, restart, status, remove (with confirmation) and help (X-1, X-6, X-7).
 10. **Driver and build** (D-): hidden loopback pairs, plain C (with a thin Objective-C layer for IOBluetooth), ad-hoc signed and built from source, MIT license.
 11. **Only LiNK500 devices:** LINK4MAC talks to no Bluetooth, audio or serial device other than a LiNK500 variant (L-1).
+12. **Audio worker** (D-10): the hidden LINK4MAC devices are opened by a worker process that LINK4MAC restarts after each rate change. Apps set the rate only at start-up (R-0). Gaps at an app's start or stop, and transmit restarting along with receive, are acceptable.
 
 **Open:** none at present.

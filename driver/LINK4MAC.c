@@ -28,6 +28,7 @@
 #define kL4_RingFrames      16384u          // power of two; also the zero-timestamp period
 #define kL4_DefaultRate     48000.0
 #define kL4_ClientCountSel  'l4cc'          // custom property: number of clients (D-5)
+#define kL4_DiagSel         'l4dg'          // custom property: pair clock and I/O counters, for diagnosis
 
 static const Float64 kL4_Rates[] = { 8000.0, 16000.0, 22050.0, 24000.0, 32000.0, 44100.0, 48000.0 };
 #define kL4_RateCount (sizeof(kL4_Rates) / sizeof(kL4_Rates[0]))
@@ -49,6 +50,10 @@ typedef struct {
     UInt64          anchorHostTime;
     UInt64          tsCounter;
     UInt32          ioCount;       // devices of this pair that are running
+    UInt64          seed;          // timestamp seed; constant, as the sample timeline never goes back
+    UInt64          sampleBase;    // sample time of the current anchor; only ever grows (see ResetPairClock)
+    _Atomic SInt64  lastWriteT, lastReadT;
+    _Atomic UInt64  framesWritten, framesMatched, framesZero, starts, stops, performs, zts;
     Float32*        ring;          // kL4_RingFrames * kL4_Channels
     _Atomic SInt64* stamp;         // sample time each ring frame was written for; -1 = never
 } Pair;
@@ -102,6 +107,10 @@ static void SetPairRate(Pair* p, Float64 rate) {
     p->ticksPerFrame = gHostTicksPerSecond / rate;
 }
 static void ResetPairClock(Pair* p) {
+    // The sample timeline only moves forward. Seen live: restarting it at 0 on a rate change left a client whose
+    // I/O the HAL restarted on its existing context writing at the old timeline's positions (0 frames matched).
+    if (p->seed == 0) p->seed = 1;
+    else p->sampleBase += (p->tsCounter + 1) * (UInt64)kL4_RingFrames;
     p->anchorHostTime = mach_absolute_time();
     p->tsCounter = 0;
     for (UInt32 i = 0; i < kL4_RingFrames; i++) atomic_store_explicit(&p->stamp[i], -1, memory_order_relaxed);
@@ -264,11 +273,24 @@ static OSStatus L4_PerformDeviceConfigurationChange(AudioServerPlugInDriverRef i
     if (!RateSupported(rate)) return kAudioHardwareIllegalOperationError;
     Pair* p = &gPairs[dev->pair];
     pthread_mutex_lock(&p->lock);
+    atomic_fetch_add(&p->performs, 1);
     if (p->rate != rate) {
         SetPairRate(p, rate);
         ResetPairClock(p);
     }
     pthread_mutex_unlock(&p->lock);
+    // Tell the HAL this device's rate and formats changed. Without this, processes that already had the
+    // device open kept the old rate's timing (seen live: zeros after a 48k -> 16k change; a new process was fine).
+    if (gHost) {
+        AudioObjectPropertyAddress da[2] = {
+            { kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain },
+            { kAudioDevicePropertyLatency, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain } };
+        gHost->PropertiesChanged(gHost, dev->device, 2, da);
+        AudioObjectPropertyAddress sa[2] = {
+            { kAudioStreamPropertyVirtualFormat, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain },
+            { kAudioStreamPropertyPhysicalFormat, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain } };
+        gHost->PropertiesChanged(gHost, dev->stream, 2, sa);
+    }
     return kAudioHardwareNoError;
 }
 static OSStatus L4_AbortDeviceConfigurationChange(AudioServerPlugInDriverRef inDriver, AudioObjectID inDevice, UInt64 a, void* i) {
@@ -311,7 +333,7 @@ static Boolean L4_HasProperty(AudioServerPlugInDriverRef inDriver, AudioObjectID
         switch (a->mSelector) {
         case kAudioObjectPropertyBaseClass: case kAudioObjectPropertyClass: case kAudioObjectPropertyOwner:
         case kAudioObjectPropertyName: case kAudioObjectPropertyManufacturer: case kAudioObjectPropertyOwnedObjects:
-        case kAudioObjectPropertyCustomPropertyInfoList: case kL4_ClientCountSel:
+        case kAudioObjectPropertyCustomPropertyInfoList: case kL4_ClientCountSel: case kL4_DiagSel:
         case kAudioDevicePropertyDeviceUID: case kAudioDevicePropertyModelUID: case kAudioDevicePropertyTransportType:
         case kAudioDevicePropertyRelatedDevices: case kAudioDevicePropertyClockDomain: case kAudioDevicePropertyDeviceIsAlive:
         case kAudioDevicePropertyDeviceIsRunning: case kAudioDevicePropertyDeviceCanBeDefaultDevice:
@@ -362,10 +384,10 @@ static OSStatus L4_GetPropertyDataSize(AudioServerPlugInDriverRef inDriver, Audi
     case kAudioObjectPropertyBaseClass: case kAudioObjectPropertyClass: *out = sizeof(AudioClassID); return 0;
     case kAudioObjectPropertyOwner: *out = sizeof(AudioObjectID); return 0;
     case kAudioObjectPropertyName: case kAudioObjectPropertyManufacturer: case kAudioDevicePropertyDeviceUID:
-    case kAudioDevicePropertyModelUID: case kAudioPlugInPropertyResourceBundle: case kL4_ClientCountSel:
+    case kAudioDevicePropertyModelUID: case kAudioPlugInPropertyResourceBundle: case kL4_ClientCountSel: case kL4_DiagSel:
         *out = sizeof(CFTypeRef); return 0;
     case kAudioPlugInPropertyTranslateUIDToDevice: *out = sizeof(AudioObjectID); return 0;
-    case kAudioObjectPropertyCustomPropertyInfoList: *out = sizeof(AudioServerPlugInCustomPropertyInfo); return 0;
+    case kAudioObjectPropertyCustomPropertyInfoList: *out = 2 * sizeof(AudioServerPlugInCustomPropertyInfo); return 0;
     case kAudioObjectPropertyControlList: *out = 0; return 0;
     case kAudioObjectPropertyOwnedObjects:
         if (k == kKind_PlugIn) *out = 4 * sizeof(AudioObjectID);
@@ -452,12 +474,31 @@ static OSStatus L4_GetPropertyData(AudioServerPlugInDriverRef inDriver, AudioObj
             return 0;
         case kAudioObjectPropertyControlList: *outSize = 0; return 0;
         case kAudioObjectPropertyCustomPropertyInfoList: {
-            NEED(sizeof(AudioServerPlugInCustomPropertyInfo));
+            UInt32 n = inSize / sizeof(AudioServerPlugInCustomPropertyInfo); if (n > 2) n = 2;
             AudioServerPlugInCustomPropertyInfo* ci = outData;
-            ci->mSelector = kL4_ClientCountSel;
-            ci->mPropertyDataType = kAudioServerPlugInCustomPropertyDataTypeCFPropertyList;
-            ci->mQualifierDataType = kAudioServerPlugInCustomPropertyDataTypeNone;
-            *outSize = sizeof *ci; return 0;
+            AudioObjectPropertySelector sel[2] = { kL4_ClientCountSel, kL4_DiagSel };
+            for (UInt32 i = 0; i < n; i++) {
+                ci[i].mSelector = sel[i];
+                ci[i].mPropertyDataType = kAudioServerPlugInCustomPropertyDataTypeCFPropertyList;
+                ci[i].mQualifierDataType = kAudioServerPlugInCustomPropertyDataTypeNone;
+            }
+            *outSize = n * sizeof *ci; return 0;
+        }
+        case kL4_DiagSel: {
+            NEED(sizeof(CFPropertyListRef));
+            SInt64 v[13];
+            pthread_mutex_lock(&p->lock);
+            v[0] = (SInt64)p->rate; v[1] = (SInt64)p->seed; v[2] = (SInt64)p->tsCounter; v[3] = (SInt64)p->ioCount;
+            pthread_mutex_unlock(&p->lock);
+            v[4] = atomic_load(&p->lastWriteT); v[5] = atomic_load(&p->lastReadT);
+            v[6] = (SInt64)atomic_load(&p->framesWritten); v[7] = (SInt64)atomic_load(&p->framesMatched); v[8] = (SInt64)atomic_load(&p->framesZero);
+            v[9] = (SInt64)atomic_load(&p->starts); v[10] = (SInt64)atomic_load(&p->stops); v[11] = (SInt64)atomic_load(&p->performs);
+            v[12] = (SInt64)atomic_load(&p->zts);
+            CFNumberRef nums[13];
+            for (int i = 0; i < 13; i++) nums[i] = CFNumberCreate(NULL, kCFNumberSInt64Type, &v[i]);
+            *(CFPropertyListRef*)outData = CFArrayCreate(NULL, (const void**)nums, 13, &kCFTypeArrayCallBacks);
+            for (int i = 0; i < 13; i++) CFRelease(nums[i]);
+            *outSize = sizeof(CFPropertyListRef); return 0;
         }
         case kL4_ClientCountSel: {
             NEED(sizeof(CFPropertyListRef));
@@ -564,6 +605,7 @@ static OSStatus L4_StartIO(AudioServerPlugInDriverRef inDriver, AudioObjectID in
     if (!dev) return kAudioHardwareBadObjectError;
     Pair* p = &gPairs[dev->pair];
     pthread_mutex_lock(&p->lock);
+    atomic_fetch_add(&p->starts, 1);
     if (p->ioCount == 0) ResetPairClock(p);    // first device of the pair to run anchors the clock
     if (dev->ioCount == 0) p->ioCount++;
     dev->ioCount++;
@@ -577,6 +619,7 @@ static OSStatus L4_StopIO(AudioServerPlugInDriverRef inDriver, AudioObjectID inD
     if (!dev) return kAudioHardwareBadObjectError;
     Pair* p = &gPairs[dev->pair];
     pthread_mutex_lock(&p->lock);
+    atomic_fetch_add(&p->stops, 1);
     if (dev->ioCount > 0) {
         dev->ioCount--;
         if (dev->ioCount == 0 && p->ioCount > 0) p->ioCount--;
@@ -596,9 +639,10 @@ static OSStatus L4_GetZeroTimeStamp(AudioServerPlugInDriverRef inDriver, AudioOb
     UInt64 now = mach_absolute_time();
     UInt64 next = p->anchorHostTime + (UInt64)((Float64)(p->tsCounter + 1) * ticksPerPeriod);
     if (next <= now) p->tsCounter++;
-    *outSampleTime = (Float64)(p->tsCounter * kL4_RingFrames);
+    atomic_fetch_add_explicit(&p->zts, 1, memory_order_relaxed);
+    *outSampleTime = (Float64)(p->sampleBase + p->tsCounter * kL4_RingFrames);
     *outHostTime = p->anchorHostTime + (UInt64)((Float64)p->tsCounter * ticksPerPeriod);
-    *outSeed = 1;
+    *outSeed = p->seed;
     pthread_mutex_unlock(&p->lock);
     return kAudioHardwareNoError;
 }
@@ -636,6 +680,8 @@ static OSStatus L4_DoIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjec
 
     if (inOp == kAudioServerPlugInIOOperationWriteMix && !dev->isInput) {
         SInt64 t0 = (SInt64)ci->mOutputTime.mSampleTime;
+        atomic_store_explicit(&p->lastWriteT, t0, memory_order_relaxed);
+        atomic_fetch_add_explicit(&p->framesWritten, inFrames, memory_order_relaxed);
         for (UInt32 i = 0; i < inFrames; i++) {
             SInt64 t = t0 + i;
             UInt32 slot = (UInt32)((UInt64)t & (kL4_RingFrames - 1));
@@ -646,14 +692,18 @@ static OSStatus L4_DoIOOperation(AudioServerPlugInDriverRef inDriver, AudioObjec
     }
     if (inOp == kAudioServerPlugInIOOperationReadInput && dev->isInput) {
         SInt64 t0 = (SInt64)ci->mInputTime.mSampleTime;
+        atomic_store_explicit(&p->lastReadT, t0, memory_order_relaxed);
+        UInt32 matched = 0;
         for (UInt32 i = 0; i < inFrames; i++) {
             SInt64 t = t0 + i;
             UInt32 slot = (UInt32)((UInt64)t & (kL4_RingFrames - 1));
-            if (atomic_load_explicit(&p->stamp[slot], memory_order_acquire) == t)
-                memcpy(&buf[i * kL4_Channels], &p->ring[slot * kL4_Channels], kL4_BytesPerFrame);
-            else
+            if (atomic_load_explicit(&p->stamp[slot], memory_order_acquire) == t) {
+                memcpy(&buf[i * kL4_Channels], &p->ring[slot * kL4_Channels], kL4_BytesPerFrame); matched++;
+            } else
                 memset(&buf[i * kL4_Channels], 0, kL4_BytesPerFrame);     // gap: zeros, never old signal
         }
+        atomic_fetch_add_explicit(&p->framesMatched, matched, memory_order_relaxed);
+        atomic_fetch_add_explicit(&p->framesZero, inFrames - matched, memory_order_relaxed);
         return kAudioHardwareNoError;
     }
     return kAudioHardwareNoError;

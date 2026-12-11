@@ -190,6 +190,18 @@ int main(int argc, char** argv) {
     CHECK(st0 == st1 && ht0 == ht1, "rx and feed report the same zero timestamp");
     CHECK(fmod(st0, 16384.0) == 0.0, "zero timestamp on a period boundary");
 
+    // A rate change while running resets the pair clock, and the seed must change with it, so the HAL
+    // re-anchors the device that keeps running (seen live: without it, a running partner read zeros).
+    UInt64 seedBefore = seed, seedAfter = 0;
+    a = A(kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal);
+    int notesBefore = gPropChanged;
+    rate = 16000.0; DRV->SetPropertyData(D, dev[0], 0, &a, 0, NULL, sizeof rate, &rate); PerformRequests();
+    CHECK(gPropChanged - notesBefore >= 4, "rate change notifies the HAL for both devices and streams (%d)", gPropChanged - notesBefore);
+    DRV->GetZeroTimeStamp(D, dev[1], 1, &st1, &ht1, &seedAfter);
+    CHECK(seedAfter == seedBefore, "clock seed stays the same across a rate change");
+    CHECK(st1 > st0, "sample timeline moves forward across a rate change (%.0f -> %.0f)", st0, st1);
+    rate = 48000.0; DRV->SetPropertyData(D, dev[0], 0, &a, 0, NULL, sizeof rate, &rate); PerformRequests();
+
     DRV->StopIO(D, dev[0], 2); DRV->StopIO(D, dev[1], 1); DRV->StopIO(D, dev[2], 3); DRV->StopIO(D, dev[3], 4);
     CHECK(GetU32(dev[0], kAudioDevicePropertyDeviceIsRunning, 0) == 0, "rx stopped");
     CHECK(DRV->StopIO(D, dev[0], 2) == 0 && GetU32(dev[0], kAudioDevicePropertyDeviceIsRunning, 0) == 0, "extra StopIO is harmless");

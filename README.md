@@ -31,6 +31,7 @@ On one station (MacBook Air M1, macOS 14.6.1):
 curl -fsSL https://raw.githubusercontent.com/cbad536/LINK4MAC/main/install.sh | bash
 ```
 This downloads the source, builds it, installs it, and starts LINK4MAC. It then starts by itself at every login.
+- **Runs in the background:** LINK4MAC has no window or Dock icon. While it runs it holds the Link500's Bluetooth link and audio; `link4mac stop` releases them, and `link4mac status` shows what it's doing.
 - **From a clone:** `bash install.sh` in the LINK4MAC folder builds and installs that folder.
 - **Audio interruption:** installing the driver restarts the Mac's audio service, which interrupts audio in all apps for a moment. The installer asks before it does this, and skips it when the driver hasn't changed.
 - **Permissions:** during install, approve Bluetooth and Microphone access for LINK4MAC when macOS asks.

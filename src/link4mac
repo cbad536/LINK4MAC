@@ -191,7 +191,7 @@ cmd_install() {
     launchctl bootstrap "$DOMAIN" "$PLIST" || die "couldn't start the login service"
     say "installed; LINK4MAC starts at every login"
     case ":$PATH:" in *":$(dirname "$CLI"):"*) ;; *) say "note: add $(dirname "$CLI") to your PATH to run link4mac" ;; esac
-    say "On the first start, allow Bluetooth and Microphone access for LINK4MAC when macOS asks."
+    say "Allow Bluetooth and Microphone access for LINK4MAC when macOS asks."
     wait_up
     say "Start (or restart) rigctld on the CAT port: $SUPPORT/cat"
 }

@@ -38,7 +38,7 @@ static void Defaults(void) {
     g_cfg.buffer_seconds = 5.0;
     g_cfg.target_ms = 150.0;
     g_cfg.stall_seconds = 10;
-    g_cfg.needs_user_minutes = 5;
+    g_cfg.long_down_minutes = 5;
 }
 
 static char* Trim(char* s) {
@@ -66,7 +66,7 @@ static bool LoadConfig(void) {
         else if (!strcmp(k, "buffer_seconds")) g_cfg.buffer_seconds = atof(v);
         else if (!strcmp(k, "target_ms")) g_cfg.target_ms = atof(v);
         else if (!strcmp(k, "stall_seconds")) g_cfg.stall_seconds = atoi(v);
-        else if (!strcmp(k, "needs_user_minutes")) g_cfg.needs_user_minutes = atoi(v);
+        else if (!strcmp(k, "long_down_minutes")) g_cfg.long_down_minutes = atoi(v);
         else fprintf(stderr, "config: unknown key \"%s\" ignored\n", k);
     }
     fclose(f);
@@ -79,7 +79,8 @@ static bool LoadConfig(void) {
 // ---------- supervisor (S-1, S-3, S-5) and status file (X-4) ----------
 
 static double g_downSince = 0;      // set at link-down, cleared at recovered
-static bool g_needsUser = false, g_wasLink = false, g_wasCat = false, g_wasAudio = false;
+#define L4_LONG_DOWN_HINT "check that the radio is on and in range; if it is, turn Mac Bluetooth off and on; if the Link500 still doesn't connect, Forget and re-pair"
+static bool g_longDown = false, g_wasLink = false, g_wasCat = false, g_wasAudio = false;
 static double g_started;
 static int g_lockFd = -1;
 
@@ -106,7 +107,7 @@ static void WriteStatus(const L4BtStatus* bt, const L4AudioStatus* au, double no
         fprintf(f, ", \"rate\": %.0f, \"depth_ms\": %.0f, \"max_depth_ms\": %.0f, \"ratio\": %.6f, \"gaps\": %lu, \"gap_frames\": %lu, \"overflows\": %lu },\n",
                 cs[i]->rate, cs[i]->depth_ms, cs[i]->max_depth_ms, cs[i]->ratio, cs[i]->gaps, cs[i]->gap_frames, cs[i]->overflows);
     }
-    fprintf(f, "  \"needs_user\": %s,\n  \"last_event\": ", g_needsUser ? "true" : "false"); JsonStr(f, l4_last_event());
+    fprintf(f, "  \"link_down_long\": %s,\n  \"last_event\": ", g_longDown ? "true" : "false"); JsonStr(f, l4_last_event());
     fprintf(f, "\n}\n");
     fclose(f);
     rename(tmp, g_cfg.status_path);
@@ -122,11 +123,11 @@ static void Supervise(void) {
     if (g_downSince > 0 && bt.link_up && bt.cat_open && au.in_alive) {
         l4_event("recovered", "link, CAT and audio back %.1f s after the link went down", now - g_downSince);
         g_downSince = 0;
-        if (g_needsUser) { g_needsUser = false; }
+        if (g_longDown) { g_longDown = false; }
     }
-    if (g_downSince > 0 && !bt.link_up && !g_needsUser && now - g_downSince >= g_cfg.needs_user_minutes * 60.0) {
-        g_needsUser = true;
-        l4_event("needs-user", "link down %d min: turn Mac Bluetooth off and on; if the Link500 isn't visible, Forget and re-pair", g_cfg.needs_user_minutes);
+    if (g_downSince > 0 && !bt.link_up && !g_longDown && now - g_downSince >= g_cfg.long_down_minutes * 60.0) {
+        g_longDown = true;
+        l4_event("link-down-long", "link down %d min, still paging: " L4_LONG_DOWN_HINT, g_cfg.long_down_minutes);
     }
     g_wasLink = bt.link_up; g_wasCat = bt.cat_open; g_wasAudio = au.in_alive;
     WriteStatus(&bt, &au, now);
@@ -220,8 +221,8 @@ static int Status(void) {
         JsonGet(obj, "max_depth_ms", mx, sizeof mx); JsonGet(obj, "ratio", ra, sizeof ra); JsonGet(obj, "gaps", gp, sizeof gp); JsonGet(obj, "overflows", ov, sizeof ov);
         printf("%-11s%s  %s Hz  buffer %s ms (max %s)  ratio %s  gaps %s  overflows %s\n", dn[i], st, rt, dp, mx, ra, gp, ov);
     }
-    JsonGet(js, "needs_user", v, sizeof v);
-    if (!strcmp(v, "true")) printf("NEEDS USER: turn Mac Bluetooth off and on; if the Link500 isn't visible, Forget and re-pair\n");
+    JsonGet(js, "link_down_long", v, sizeof v);
+    if (!strcmp(v, "true")) printf("LINK DOWN LONG: " L4_LONG_DOWN_HINT "\n");
     JsonGet(js, "last_event", v, sizeof v); printf("last       %s\n", v);
     return 0;
 }

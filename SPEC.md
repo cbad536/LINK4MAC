@@ -162,7 +162,7 @@ No LadioCast and no BlackHole. LINK4MAC converts the sample rate itself with the
   - `recovered`: link up, CAT open and audio OK, after a `link-down`.
 - **S-4: LINK4MAC never restarts or controls apps.** It publishes events (S-3) in its log and through the status interface (X-4), and that's all.
   - Restarting rigctld or the audio apps after a reconnect stays with the user, or with a separate script the user runs.
-- **S-5:** No automatic action against Bluetooth (C-7, C-8, A-5). If the link stays down past N minutes (default 5), raise `needs-user`, with the suggestion: Mac Bluetooth off and on; if the Link500 isn't visible, Forget and re-pair.
+- **S-5:** No automatic action against Bluetooth (C-7, C-8, A-5). If the link stays down past N minutes (default 5), raise `link-down-long`, once per outage, and keep paging. The only trigger is time: LINK4MAC can't tell a radio that's off or out of range from a stuck Mac Bluetooth. The suggestion: check that the radio is on and in range; if it is, Mac Bluetooth off and on; if the Link500 still doesn't connect, Forget and re-pair. `status` shows it until the link is back.
 - **S-6:** Prevent idle sleep while the link is up (an IOPMAssertion, the same as `caffeinate -i`).
 
 ### 4.6 Interface (X-)
@@ -183,7 +183,7 @@ No LadioCast and no BlackHole. LINK4MAC converts the sample rate itself with the
   - device BD_ADDR, the RFCOMM channel override, the pty link path;
     - `link4mac install` looks only at already-paired devices, and offers only those that pass L-1. If there's exactly one, it uses it. If there are several, it lists them and asks. If there are none, it stops and says so. It never scans, pages or pairs.
   - the paging setting;
-  - log levels, and the stall and `needs-user` timeouts.
+  - log levels, and the stall and `link-down-long` timeouts.
 - **X-3: Logs:** one file, `~/Library/Application Support/LINK4MAC/link4mac.log`, with a timestamp and a part tag per line (`cat`, `audio`, `rx48k`, `link`). Rotated by size.
 - **X-4: Status for other programs:** a small Unix socket or a JSON status file that clients can poll or subscribe to.
 - **X-5: Packaging and start-up:**

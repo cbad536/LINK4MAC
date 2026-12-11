@@ -18,7 +18,7 @@ typedef struct {
     double buffer_seconds;    // R-4 capacity, default 5
     double target_ms;         // R-4 working depth, default 150
     int    stall_seconds;     // A-5, default 10
-    int    needs_user_minutes;// S-5, default 5
+    int    long_down_minutes; // S-5, default 5
 } L4Config;
 
 extern L4Config g_cfg;

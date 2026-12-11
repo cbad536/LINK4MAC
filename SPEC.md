@@ -2,7 +2,7 @@
 
 *LiNK500MP MK2 on macOS over Bluetooth only: CAT, the hands-free audio hold, and receive-rate conversion in one Mac-side program. The Link500 is in mode 3 (Bluetooth CAT + audio). The Link500 firmware can't be changed, so everything here runs on the Mac.*
 
-Requirement IDs (C-, A-, R-, T-, S-, X-, D-) are for reference in discussion and tests. Items marked **open** are undecided.
+Requirement IDs (L-, C-, A-, R-, T-, S-, X-, D-) are for reference in discussion and tests. Items marked **open** are undecided.
 
 ## 1. Purpose
 Give any number of macOS radio programs (rigctld and the programs on it, the data2g modem, JS8Call, Ragtime and others) a stable way to use the Link500 over Bluetooth:
@@ -41,8 +41,15 @@ These are the observations each part is built on. The run counts are in LINK500-
 - events;
 - a command-line tool and a LaunchAgent.
 
+**Only LiNK500 devices (L-1):** LINK4MAC talks only to a LiNK500 in one of its variants: LiNK500, LiNK500MP, MK2, MK3.
+- **Which devices count:** a device counts only if its Bluetooth name starts with "LiNK500" (case-insensitive) and its SDP record lists both SerialPort and Handsfree.
+- **Startup check:** LINK4MAC checks the configured address against this every time it starts. If the device doesn't qualify, LINK4MAC refuses to run against it and says why.
+- **Never touches other Bluetooth devices:** no pages, connects, RFCOMM channels, SDP queries or disconnects to any other device, including other paired devices. It doesn't scan for devices.
+- **Never touches other audio devices:** it opens only the LiNK500's own input and output (by their UIDs, which start with the LiNK500's address) and its own LINK4MACrx/LINK4MACtx pairs.
+- **No other serial ports:** it opens no serial port other than its own RFCOMM channel to the LiNK500, and never `usbserial-*` (see below).
+
 **Out of scope:**
-- **PTT and keying.** LINK4MAC never sends commands to the radio itself; CAT bytes only pass through from clients.
+- **PTT and keying.** LINK4MAC never sends commands to the radio itself; CAT bytes only pass through from clients. The one exception is `link4mac probe`, which sends `FA;` (read VFO A) when the user runs it.
 - **The Link500's USB ports.** LINK4MAC never opens `usbserial-*`, because opening them keys the radio.
 - **Pairing, Forget, toggling Mac Bluetooth, and system settings.** These stay with the user. LINK4MAC can recommend them; it never performs them.
 - Running more than one Link500 at a time. The configuration allows for it later.
@@ -50,7 +57,7 @@ These are the observations each part is built on. The run counts are in LINK500-
 ## 4. Parts
 
 ### 4.1 CAT bridge (C-)
-- **C-1:** Find the device by BD_ADDR (`IOBluetoothDevice deviceWithAddressString:`).
+- **C-1:** Find the device by BD_ADDR (`IOBluetoothDevice deviceWithAddressString:`), and check it against L-1 before any page or RFCOMM open.
 - **C-2:** Find the RFCOMM channel from the cached SDP SerialPort record. Fall back to a configured channel (1 on this unit).
 - **C-3:** Create a pty set to raw 9600 8N1, and a fixed symlink to it (default `~/Library/Application Support/LINK4MAC/cat`). Clients open the symlink. The pty and the symlink survive RFCOMM closes and link losses.
 - **C-4:** When the baseband is connected and no channel is open, open RFCOMM (`openRFCOMMChannelAsync`). This creates a new DLC each time. Never use `/dev/cu.LiNK500MP`.
@@ -76,7 +83,7 @@ These are the observations each part is built on. The run counts are in LINK500-
   - In today's bridge each one appears twice, possibly from two delegate registrations. Check this when porting.
 
 ### 4.2 Audio hold and receive input (A-)
-- **A-1:** Open the LiNK500MP input by UID (`<BD_ADDR>:input`), never by name and never as the "default input". Open it at the device's own rate (16 kHz), mono, Float32, through AUHAL or AVAudioEngine.
+- **A-1:** Open the LiNK500MP input by UID (`<BD_ADDR>:input`, from the L-1 device only), never by name and never as the "default input". Open it at the device's own rate (16 kHz), mono, Float32, through AUHAL or AVAudioEngine.
 - **A-2:** Keep the input open for the whole session; this is what holds HFP up. In LINK4MAC, the same reader feeds the receive converter (R-). There is no separate hold process.
 - **A-3:** Measure the RMS and peak level each second, and log it at a configurable interval.
   - About -20 dBFS with band noise means audio is flowing; no callbacks, or -160 dBFS, means no samples.
@@ -171,7 +178,7 @@ No LadioCast and no BlackHole. LINK4MAC converts the sample rate itself with the
   - Diagnostics, also listed in `help`: `probe` (open RFCOMM, send `FA;`, print the reply) and `log` (follow the log).
 - **X-2: Configuration** (`~/Library/Application Support/LINK4MAC/config`):
   - device BD_ADDR, the RFCOMM channel override, the pty link path;
-    - `link4mac install` finds the paired Bluetooth device named "LiNK500MP" and stores its address. If there isn't exactly one, it lists the paired devices and asks.
+    - `link4mac install` looks only at already-paired devices, and offers only those that pass L-1. If there's exactly one, it uses it. If there are several, it lists them and asks. If there are none, it stops and says so. It never scans, pages or pairs.
   - the paging setting;
   - log levels, and the stall and `needs-user` timeouts.
 - **X-3: Logs:** one file, `~/Library/Application Support/LINK4MAC/link4mac.log`, with a timestamp and a part tag per line (`cat`, `audio`, `rx48k`, `link`). Rotated by size.
@@ -288,6 +295,9 @@ The tester may also turn Mac Bluetooth off and on to see the behaviour (`radio/a
     - **After install:** the only differences are LINK4MAC's own devices and files.
     - **After remove:** the snapshot matches the one taken before install, and coreaudiod and bluetoothd are running normally.
     - Repeat several install/remove cycles, including an interrupted install and a second remove.
+11. **Only LiNK500 devices (L-1):**
+    - With other Bluetooth devices paired and connected (headphones, keyboard), run LINK4MAC through link losses and paging. The bluetoothd log shows no pages, connects or RFCOMM/SDP traffic from LINK4MAC to any device but the LiNK500, and the other devices' connections are unaffected.
+    - Configure a non-LiNK500 address: LINK4MAC refuses to start.
 
 ## 7. Starting points in this repository
 - `radio/rfcomm-bridge/link500-rfcomm-bridge.m`: the CAT bridge (C-1 to C-10).
@@ -308,5 +318,6 @@ The tester may also turn Mac Bluetooth off and on to see the behaviour (`radio/a
 8. **Install doesn't disturb other systems, and removal is easy and clean** (X-8, X-9).
 9. **GitHub and the README:** the whole project is in one GitHub repository; the README holds all the user instructions, kept concise. The CLI covers install (including running at login), start, stop, restart, status, remove (with confirmation) and help (X-1, X-6, X-7).
 10. **Driver and build** (D-): hidden loopback pairs, plain C (with a thin Objective-C layer for IOBluetooth), ad-hoc signed and built from source, MIT license.
+11. **Only LiNK500 devices:** LINK4MAC talks to no Bluetooth, audio or serial device other than a LiNK500 variant (L-1).
 
 **Open:** none at present.

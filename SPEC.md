@@ -62,6 +62,9 @@ These are the observations each part is built on. The run counts are in LINK500-
 - **C-3:** Create a pty set to raw 9600 8N1, and a fixed symlink to it (default `~/Library/Application Support/LINK4MAC/cat`). Clients open the symlink. The pty and the symlink survive RFCOMM closes and link losses.
 - **C-4:** When the baseband is connected and no channel is open, open RFCOMM (`openRFCOMMChannelAsync`). This creates a new DLC each time. Never use `/dev/cu.LiNK500MP`.
   - If the open hasn't completed after 30 s, abandon it and retry.
+  - **Abandon means let go:** detach LINK4MAC as the channel's delegate, close it, and release it after a short hold (10 s). A late answer for an abandoned channel is never used.
+    - **Why:** an earlier version kept every abandoned open alive. At each later ACL connect, each kept open added one `/dev/null` descriptor to LINK4MAC. After a night with the radio off (about 1,500 pages), LINK4MAC ran out of descriptors at the morning's reconnects: status stopped updating and CAT writes failed. Reproduced once: 18 pages, then +19 descriptors at each of two connects.
+    - Releasing a channel with LINK4MAC still its delegate once crashed LINK4MAC on a late callback, so detach first.
   - A healthy open takes about 0.1 s. One case of an open with no answer for 20 s has been seen.
 - **C-5:** Copy bytes both ways between the pty and the channel.
   - While the channel is closed, drop bytes written by the client, and count them.

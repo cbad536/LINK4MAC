@@ -67,7 +67,7 @@ int l4_bt_list(void) {
 @property (assign) int master, slave;
 @property (strong) dispatch_source_t rd;
 @property (strong) NSMutableData* probeReply;
-@property (strong) NSMutableArray* stale;   // opens we gave up on; kept alive until IOBluetooth is done with them
+@property (strong) NSMutableArray* stale;   // channels we let go of, held 10 s after abandon: (C-4)
 @property (assign) BOOL dropLogged; @property (assign) unsigned long dropAtClose;
 @property (assign) unsigned long opens, txBytes, rxBytes, dropped, pages, connects, disconnects;
 @property (assign) double linkUpAt;
@@ -139,6 +139,16 @@ static L4Bridge* g_bridge;
     }
 }
 
+// Drop a channel we no longer want: no more callbacks to us, closed, and released 10 s later
+// (outside any IOBluetooth callback that may still be running for it).
+- (void)abandon:(IOBluetoothRFCOMMChannel*)c {
+    if (!c) return;
+    [c setDelegate:nil];
+    [c closeChannel];
+    [self.stale addObject:c];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [self.stale removeObject:c]; });
+}
+
 - (void)tick {
     BOOL connected = [self.dev isConnected];
     [self setLink:connected];
@@ -146,9 +156,11 @@ static L4Bridge* g_bridge;
     if (self.opening) {
         if ([[NSDate date] timeIntervalSinceDate:self.openStarted] > 30) {
             l4_log("cat", "RFCOMM open timed out after 30 s; will retry");
-            // Keep it (and its delegate): IOBluetooth may still report on it later. Releasing it here crashed
-            // LINK4MAC when the link came back after an 80 s outage (late callback on a freed channel).
-            if (self.chan) [self.stale addObject:self.chan];
+            // Give the open up for good (C-4): detach as its delegate first, so no late callback reaches us
+            // (releasing it with the delegate still set crashed LINK4MAC after an 80 s outage), then close it.
+            // Keeping every abandoned open alive leaked a /dev/null descriptor per kept open at each later
+            // ACL connect; after a night of paging LINK4MAC ran out of descriptors. Hold it briefly only.
+            [self abandon:self.chan];
             self.chan = nil; self.opening = NO;
         }
         return;
@@ -174,16 +186,9 @@ static L4Bridge* g_bridge;
 }
 
 - (void)rfcommChannelOpenComplete:(IOBluetoothRFCOMMChannel*)c status:(IOReturn)err {
-    if (c != self.chan) {                    // a late answer to an open we gave up on
-        if (err == kIOReturnSuccess && !self.isOpen) {
-            l4_log("cat", "a timed-out RFCOMM open completed late; using it");
-            if (self.chan) [self.stale addObject:self.chan];
-            [self.stale removeObject:c];
-            self.chan = c;
-        } else {
-            if (err == kIOReturnSuccess) [c closeChannel];
-            return;
-        }
+    if (c != self.chan) {                    // an answer for a channel we've let go of (abandon: detaches, so rare)
+        [self abandon:c];
+        return;
     }
     if (self.isOpen) return;                 // IOBluetooth may report one open more than once (C-11)
     self.opening = NO;
